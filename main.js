@@ -1,4 +1,4 @@
-const GRID_SIZE = 4;
+const GRID_SIZE = 32;
 
 const canvas = document.querySelector("canvas");
 
@@ -64,22 +64,35 @@ const cellShaderModule = device.createShaderModule({
     label: 'cell shader',
     code: `
         // shader code here
+        struct VertexInput {
+            @location(0) pos: vec2f,
+            @builtin(instance_index) instanceID: u32,
+        };
+
+        struct VertexOutput {
+            @builtin(position) pos: vec4f,
+            @location(0) cell: vec2f,
+        };
 
         @group(0) @binding(0) var<uniform> grid: vec2f;
 
         @vertex
-        fn vertexMain(@location(0) pos: vec2f, @builtin(instance_index) instanceID: u32) -> @builtin(position) vec4f {
-            let i = f32(instanceID);
+        fn vertexMain(input: VertexInput) -> VertexOutput {
+            let i = f32(input.instanceID);
             let cell = vec2f(i % grid.x, floor(i / grid.x));
             let cellOffset = cell / grid * 2;
-            let gridPos = (pos + 1) / grid - 1 + cellOffset; // let in WGSL is equivalent to const in JS
+            let gridPos = (input.pos + 1) / grid - 1 + cellOffset; // let in WGSL is equivalent to const in JS
+            var output: VertexOutput;
+            output.pos = vec4f(gridPos, 0, 1);
+            output.cell = cell;
 
-            return vec4f(gridPos, 0, 1); 
+            return output; 
         }
 
         @fragment
-        fn fragmentMain() -> @location(0) vec4f {
-            return vec4f(1,0,0,1); // (red, green, blue, alpha)
+        fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
+            let c = input.cell / grid;
+            return vec4f(c, 1-c.x, 1); // (red, green, blue, alpha)
         }
     `
 });
@@ -116,7 +129,7 @@ const pass = encoder.beginRenderPass({
     colorAttachments: [{
         view: context.getCurrentTexture().createView(),
         loadOp: "clear", // clear current texture
-        clearValue: { r: 0.3, g: 0.8, b: 0.7, a: 1.0 },
+        clearValue: { r: 0.1, g: 0.1, b: 0.1, a: 1.0 },
         storeOp: "store",// save texture after our commands
     }]
 });
