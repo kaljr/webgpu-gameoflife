@@ -1,3 +1,5 @@
+const GRID_SIZE = 4;
+
 const canvas = document.querySelector("canvas");
 
 // Web GPU code here!
@@ -17,6 +19,16 @@ context.configure({
     device: device,
     format: canvasFormat,
 });
+
+// Create a uniform buffer that describes the grid
+// Uniforms are variables that are passed to every invocation of a shader
+const uniformArray = new Float32Array([GRID_SIZE, GRID_SIZE]);
+const uniformBuffer = device.createBuffer({
+    label: 'grid uniforms',
+    size: uniformArray.byteLength,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+});
+device.queue.writeBuffer(uniformBuffer, 0, uniformArray);
 
 const vertices = new Float32Array([
 //  X,   Y,
@@ -52,9 +64,17 @@ const cellShaderModule = device.createShaderModule({
     label: 'cell shader',
     code: `
         // shader code here
+
+        @group(0) @binding(0) var<uniform> grid: vec2f;
+
         @vertex
-        fn vertexMain(@location(0) pos: vec2f) -> @builtin(position) vec4f {
-            return vec4f(pos.x, pos.y, 0, 1); 
+        fn vertexMain(@location(0) pos: vec2f, @builtin(instance_index) instanceID: u32) -> @builtin(position) vec4f {
+            let i = f32(instanceID);
+            let cell = vec2f(i % grid.x, floor(i / grid.x));
+            let cellOffset = cell / grid * 2;
+            let gridPos = (pos + 1) / grid - 1 + cellOffset; // let in WGSL is equivalent to const in JS
+
+            return vec4f(gridPos, 0, 1); 
         }
 
         @fragment
@@ -80,6 +100,16 @@ const cellPipeline = device.createRenderPipeline({
         }]
     }
 });
+
+const bindGroup = device.createBindGroup({
+    label: 'cell renderer bind group',
+    layout: cellPipeline.getBindGroupLayout(0),
+    entries: [{
+        binding: 0,
+        resource: { buffer: uniformBuffer }
+    }],
+});
+
 // Configure (encode) the commands we want to execute on the GPU
 const encoder = device.createCommandEncoder();
 const pass = encoder.beginRenderPass({
@@ -93,7 +123,8 @@ const pass = encoder.beginRenderPass({
 
 pass.setPipeline(cellPipeline);
 pass.setVertexBuffer(0, vertexBuffer);
-pass.draw(vertices.length / 2); // 6 vertices
+pass.setBindGroup(0, bindGroup);
+pass.draw(vertices.length / 2, GRID_SIZE * GRID_SIZE); // 6 vertices
 pass.end();
 
 // Create the command buffer and submit it to the queue.
