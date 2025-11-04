@@ -1,4 +1,6 @@
 const GRID_SIZE = 32;
+const UPDATE_INTERVAL = 200;
+let step = 0;
 
 const canvas = document.querySelector("canvas");
 
@@ -59,6 +61,33 @@ const vertexBufferLayout = {
     }],
 };
 
+// Create array for state of each cell
+const cellStateArray = new Uint32Array(GRID_SIZE * GRID_SIZE);
+
+// Create storage buffer to hold cell state
+const cellStateStorage = [
+    device.createBuffer({
+      label: 'cell state a',
+      size: cellStateArray.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    }),
+    device.createBuffer({
+      label: 'cell state b',
+      size: cellStateArray.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+];
+
+for (let i=0; i < cellStateArray.length; i +=3) {
+    cellStateArray[i] = 1;
+}
+device.queue.writeBuffer(cellStateStorage[0], 0, cellStateArray);
+
+for (let i = 0; i < cellStateArray.length; i++) {
+    cellStateArray[i] = i % 2;
+}
+device.queue.writeBuffer(cellStateStorage[1], 0, cellStateArray);
+
 // Shader gets passed to WebGPU as a string
 const cellShaderModule = device.createShaderModule({
     label: 'cell shader',
@@ -75,13 +104,15 @@ const cellShaderModule = device.createShaderModule({
         };
 
         @group(0) @binding(0) var<uniform> grid: vec2f;
+        @group(0) @binding(1) var<storage> cellState: array<u32>;
 
         @vertex
         fn vertexMain(input: VertexInput) -> VertexOutput {
             let i = f32(input.instanceID);
             let cell = vec2f(i % grid.x, floor(i / grid.x));
             let cellOffset = cell / grid * 2;
-            let gridPos = (input.pos + 1) / grid - 1 + cellOffset; // let in WGSL is equivalent to const in JS
+            let state = f32(cellState[input.instanceID]);
+            let gridPos = (input.pos * state + 1) / grid - 1 + cellOffset; // let in WGSL is equivalent to const in JS
             var output: VertexOutput;
             output.pos = vec4f(gridPos, 0, 1);
             output.cell = cell;
@@ -114,33 +145,57 @@ const cellPipeline = device.createRenderPipeline({
     }
 });
 
-const bindGroup = device.createBindGroup({
-    label: 'cell renderer bind group',
-    layout: cellPipeline.getBindGroupLayout(0),
-    entries: [{
-        binding: 0,
-        resource: { buffer: uniformBuffer }
-    }],
-});
+const bindGroups = [
+    device.createBindGroup({
+        label: 'cell renderer bind group a',
+        layout: cellPipeline.getBindGroupLayout(0),
+        entries: [{
+            binding: 0,
+            resource: { buffer: uniformBuffer }
+        },
+        {
+            binding: 1,
+            resource: { buffer: cellStateStorage[0] }
+        }],
+    }),
+    device.createBindGroup({
+          label: 'cell renderer bind group b',
+          layout: cellPipeline.getBindGroupLayout(0),
+          entries: [{
+              binding: 0,
+              resource: { buffer: uniformBuffer }
+          },
+          {
+            binding: 1,
+            resource: { buffer: cellStateStorage[1] }
+          }],
+    }),
+];
 
-// Configure (encode) the commands we want to execute on the GPU
-const encoder = device.createCommandEncoder();
-const pass = encoder.beginRenderPass({
-    colorAttachments: [{
-        view: context.getCurrentTexture().createView(),
-        loadOp: "clear", // clear current texture
-        clearValue: { r: 0.1, g: 0.1, b: 0.1, a: 1.0 },
-        storeOp: "store",// save texture after our commands
-    }]
-});
+function updateGrid() {
+    step++;
 
-pass.setPipeline(cellPipeline);
-pass.setVertexBuffer(0, vertexBuffer);
-pass.setBindGroup(0, bindGroup);
-pass.draw(vertices.length / 2, GRID_SIZE * GRID_SIZE); // 6 vertices
-pass.end();
+    // Configure (encode) the commands we want to execute on the GPU
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+            view: context.getCurrentTexture().createView(),
+            loadOp: "clear", // clear current texture
+            clearValue: { r: 0.1, g: 0.1, b: 0.1, a: 1.0 },
+            storeOp: "store",// save texture after our commands
+        }]
+    });
 
-// Create the command buffer and submit it to the queue.
-device.queue.submit([encoder.finish()]);
+    pass.setPipeline(cellPipeline);
+    pass.setVertexBuffer(0, vertexBuffer);
+    pass.setBindGroup(0, bindGroups[step % 2]);
+    pass.draw(vertices.length / 2, GRID_SIZE * GRID_SIZE); // 6 vertices
+    pass.end();
 
+    // Create the command buffer and submit it to the queue.
+    device.queue.submit([encoder.finish()]);
+}
+
+// Not using requestAnimationFrame in order to slow down animation updates
+setInterval(updateGrid, UPDATE_INTERVAL)
 
