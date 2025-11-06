@@ -1,5 +1,6 @@
 const GRID_SIZE = 32;
 const UPDATE_INTERVAL = 200;
+const WORKGROUP_SIZE = 8;
 let step = 0;
 
 const canvas = document.querySelector("canvas");
@@ -79,7 +80,7 @@ const cellStateStorage = [
 ];
 
 for (let i=0; i < cellStateArray.length; i +=3) {
-    cellStateArray[i] = 1;
+    cellStateArray[i] = Math.random() > 0.6 ? 1 : 0;
 }
 device.queue.writeBuffer(cellStateStorage[0], 0, cellStateArray);
 
@@ -128,9 +129,75 @@ const cellShaderModule = device.createShaderModule({
     `
 });
 
+const simulationShaderModule = device.createShaderModule({
+    label: 'game of life simulation shader',
+    code: `
+        @group(0) @binding(0) var<uniform> grid: vec2f;
+        @group(0) @binding(1) var<storage> cellStateIn: array<u32>;
+        @group(0) @binding(2) var<storage, read_write> cellStateOut: array<u32>;
+
+        fn cellIndex(cell: vec2u) -> u32 {
+            // wrap edge cells so no overflow of finding neighbors
+            return (cell.y % u32(grid.y) * u32(grid.x) + cell.x % u32(grid.x));
+        }
+
+        fn cellActive(x: u32, y: u32) -> u32 {
+            return cellStateIn[cellIndex(vec2(x,y))];
+        }
+
+        @compute @workgroup_size(${WORKGROUP_SIZE}, ${WORKGROUP_SIZE})
+        fn computeMain(@builtin(global_invocation_id) cell: vec3u) {
+            let activeNeighbors = cellActive(cell.x+1, cell.y+1) +
+                                  cellActive(cell.x+1, cell.y) +
+                                  cellActive(cell.x+1, cell.y-1) +
+                                  cellActive(cell.x, cell.y-1) +
+                                  cellActive(cell.x-1, cell.y-1) +
+                                  cellActive(cell.x-1, cell.y) +
+                                  cellActive(cell.x-1, cell.y+1) +
+                                  cellActive(cell.x, cell.y+1);
+            let i = cellIndex(cell.xy);
+
+            // Conway's game of life rules:
+            switch activeNeighbors {
+                case 2: { // active cells with 2 neighbors stay active
+                    cellStateOut[i] = cellStateIn[i];
+                }
+                case 3: { // cells with 3 neighbors become or stay active
+                    cellStateOut[i] = 1;
+                }
+                default: { // cells with < 2 or > 3 neighbors become inactive
+                    cellStateOut[i] = 0;
+                }
+            }
+        }
+    `
+});
+
+const bindGroupLayout = device.createBindGroupLayout({
+    label: 'cell bind group layout',
+    entries: [{
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+        buffer: {} // grid uniform buffer, empty dict is default of uniform type
+    }, {
+        binding: 1,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE,
+        buffer: { type: 'read-only-storage' } // cell state input buffer
+    }, {
+        binding: 2,
+        visibility: GPUShaderStage.COMPUTE,
+        buffer: { type: 'storage' } // cell state output buffer
+    }]
+});
+
+const pipelineLayout = device.createPipelineLayout({
+    label: 'cell pipeline layout',
+    bindGroupLayouts: [ bindGroupLayout ], // corresponds to @group array
+});
+
 const cellPipeline = device.createRenderPipeline({
     label: 'cell pipeline',
-    layout: 'auto',
+    layout: pipelineLayout,
     vertex: {
         module: cellShaderModule,
         entryPoint: 'vertexMain',
@@ -145,10 +212,19 @@ const cellPipeline = device.createRenderPipeline({
     }
 });
 
+const simulationPipeline = device.createComputePipeline({
+    label: 'simulation pipeline',
+    layout: pipelineLayout, // gets the same layout/bind groups as render pipeline
+    compute: {
+        module: simulationShaderModule,
+        entryPoint: 'computeMain',
+    }
+});
+
 const bindGroups = [
     device.createBindGroup({
         label: 'cell renderer bind group a',
-        layout: cellPipeline.getBindGroupLayout(0),
+        layout: bindGroupLayout, 
         entries: [{
             binding: 0,
             resource: { buffer: uniformBuffer }
@@ -156,11 +232,14 @@ const bindGroups = [
         {
             binding: 1,
             resource: { buffer: cellStateStorage[0] }
+        }, {
+            binding: 2,
+            resource: { buffer: cellStateStorage[1] }
         }],
     }),
     device.createBindGroup({
           label: 'cell renderer bind group b',
-          layout: cellPipeline.getBindGroupLayout(0),
+          layout: bindGroupLayout, 
           entries: [{
               binding: 0,
               resource: { buffer: uniformBuffer }
@@ -168,15 +247,27 @@ const bindGroups = [
           {
             binding: 1,
             resource: { buffer: cellStateStorage[1] }
+          }, {
+              binding: 2,
+              resource: { buffer: cellStateStorage[0] }
           }],
     }),
 ];
 
 function updateGrid() {
-    step++;
-
     // Configure (encode) the commands we want to execute on the GPU
     const encoder = device.createCommandEncoder();
+
+    const computePass = encoder.beginComputePass();
+    computePass.setPipeline(simulationPipeline);
+    computePass.setBindGroup(0, bindGroups[step % 2]);
+
+    const workgroupCount = Math.ceil(GRID_SIZE / WORKGROUP_SIZE);
+    computePass.dispatchWorkgroups(workgroupCount, workgroupCount);
+    computePass.end();
+
+    step++;
+
     const pass = encoder.beginRenderPass({
         colorAttachments: [{
             view: context.getCurrentTexture().createView(),
