@@ -1,5 +1,4 @@
-const GRID_SIZE = 32;
-const UPDATE_INTERVAL = 200;
+const GRID_SIZE = 72;
 const WORKGROUP_SIZE = 8;
 let step = 0;
 
@@ -287,6 +286,9 @@ function updateGrid() {
     device.queue.submit([encoder.finish()]);
 }
 
-// Not using requestAnimationFrame in order to slow down animation updates
-setInterval(updateGrid, UPDATE_INTERVAL)
+function render() {
+    updateGrid();
+    requestAnimationFrame(render)
+}
 
+render();
